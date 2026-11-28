@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nuvio-v68';
+const CACHE_NAME = 'nuvio-v69';
 const STATIC_ASSETS = [
     './',
     './index.html',
@@ -37,11 +37,20 @@ const STATIC_ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-    event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then((cache) => cache.addAll(STATIC_ASSETS))
-            .then(() => self.skipWaiting())
-    );
+    event.waitUntil((async () => {
+        const cache = await caches.open(CACHE_NAME);
+
+        // A single missing/stale asset must not cancel the entire SW install.
+        // Successful assets are cached; failed ones remain available online
+        // and can be retried by the normal fetch handler later.
+        await Promise.allSettled(STATIC_ASSETS.map(async (asset) => {
+            const response = await fetch(asset, { cache: 'reload' });
+            if (!response.ok) throw new Error(`Asset unavailable: ${asset} (${response.status})`);
+            await cache.put(asset, response);
+        }));
+
+        await self.skipWaiting();
+    })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -67,8 +76,13 @@ self.addEventListener('fetch', (event) => {
             if (response.ok) {
                 const cache = await caches.open(CACHE_NAME);
                 await cache.put(event.request, response.clone());
+                return response;
             }
-            return response;
+
+            // Prefer a previously cached working asset if the server currently
+            // returns an error for a versioned/static resource.
+            const cached = await caches.match(event.request);
+            return cached || response;
         } catch (error) {
             const cached = await caches.match(event.request);
             if (cached) return cached;
